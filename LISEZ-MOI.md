@@ -7,4 +7,4 @@ Appli de suivi de musculation (PWA). Hébergée sur Cloudflare Pages ; comptes e
 - `schema.sql` : tables D1 (déjà créées)
 - Liaison D1 : variable `DB` dans le projet Pages (déjà faite)
 
-Les comptes : email + mot de passe haché (PBKDF2). Réinitialisation par lien envoyé par email (Brevo) : variables secrètes `BREVO_KEY` et `MAIL_FROM` du projet Pages.
+Comptes : email + mot de passe (PBKDF2) ou connexion Google. Variable `GOOGLE_CLIENT_ID` du projet Pages = ID client OAuth Google (public).
