@@ -206,6 +206,25 @@ function cleanProfile(o) {
   return out;
 }
 
+const resetMail = code => `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Ton code FitPlan</title></head>
+<body style="margin:0;padding:0;background:#0b0b0f;-webkit-text-size-adjust:100%">
+<div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#0b0b0f">Ton code : ${code}. Valable 15 minutes.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#0b0b0f" style="background:#0b0b0f"><tr><td align="center" style="padding:32px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px">
+<tr><td align="center" style="padding-bottom:22px"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+<td style="padding-right:12px"><img src="https://fitplan-1vd.pages.dev/icon-v3-192.png" width="44" height="44" alt="" style="display:block;border-radius:11px;border:0"></td>
+<td style="font:800 28px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#ffffff;letter-spacing:-0.5px">FitPlan</td></tr></table></td></tr>
+<tr><td bgcolor="#17171d" style="background:#17171d;border:1px solid #2a2a33;border-radius:20px;padding:34px 28px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+<div style="font-size:22px;font-weight:700;color:#ffffff;line-height:1.3;margin:0 0 10px">Change ton mot de passe</div>
+<div style="font-size:15px;line-height:1.55;color:#b4b4c0;margin:0 0 24px">Tu as demand&eacute; &agrave; changer ton mot de passe. Entre ce code dans l&rsquo;appli pour continuer&nbsp;:</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="#0b0b0f" style="background:#0b0b0f;border:1px solid #ff7a1a;border-radius:14px;padding:20px 8px">
+<div style="font:800 40px/1 'SF Mono',Menlo,Consolas,'Courier New',monospace;letter-spacing:10px;color:#ff8a24;padding-left:10px">${code}</div></td></tr></table>
+<div style="font-size:14px;line-height:1.5;color:#b4b4c0;margin:22px 0 0;text-align:center">&#9201;&#65039; Valable <b style="color:#ffffff">15 minutes</b></div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin-top:26px"><tr><td align="center"><a href="https://fitplan-1vd.pages.dev" style="display:inline-block;background:#ff7a1a;background-image:linear-gradient(135deg,#ff9a2e,#ff5a3c);color:#ffffff;font-weight:700;font-size:16px;text-decoration:none;padding:14px 30px;border-radius:999px">Ouvrir FitPlan</a></td></tr></table>
+</td></tr>
+<tr><td align="center" style="padding:22px 12px 0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;font-size:12.5px;line-height:1.55;color:#8a8a98">Ce n&rsquo;est pas toi qui as fait cette demande&nbsp;? Ignore simplement ce message, ton compte reste en s&eacute;curit&eacute;.<br>Ne partage jamais ce code.</td></tr>
+</table></td></tr></table></body></html>`;
+
 export async function onRequest({ request, env }) {
   const db = env.DB;
   if (!db) return ERR('NO_DB', 500);
@@ -259,7 +278,7 @@ export async function onRequest({ request, env }) {
         const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
         await db.prepare('INSERT INTO pwreset (email,h,exp,n) VALUES (?,?,?,0) ON CONFLICT(email) DO UPDATE SET h=excluded.h, exp=excluded.exp, n=0').bind(email, await sha('rs:' + email + ':' + code), Date.now() + 15 * 60000).run();
         try {
-          await fetch(env.MAIL_URL, { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: env.MAIL_KEY, to: email, subject: 'Ton code FitPlan : ' + code, text: 'Ton code pour changer ton mot de passe FitPlan : ' + code + '\n\nIl est valable 15 minutes.\nSi ce n\u2019est pas toi qui l\u2019as demand\u00e9, ignore simplement ce message : ton compte reste en s\u00e9curit\u00e9.' }) });
+          await fetch(env.MAIL_URL, { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: env.MAIL_KEY, to: email, subject: code + ' : ton code FitPlan', text: 'Ton code pour changer ton mot de passe FitPlan : ' + code + '\n\nIl est valable 15 minutes.\nSi ce n\u2019est pas toi qui l\u2019as demand\u00e9, ignore simplement ce message : ton compte reste en s\u00e9curit\u00e9.\n\nFitPlan', html: resetMail(code) }) });
         } catch (e) { /* on ne révèle rien */ }
       }
       return J({ ok: 1 });                               // même réponse que le compte existe ou non
