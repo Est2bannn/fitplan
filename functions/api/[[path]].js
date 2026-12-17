@@ -17,6 +17,34 @@ const normEmail = e => String(e || '').trim().toLowerCase();
 const okEmail = e => e.length <= 120 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e);
 
 
+// ---------- Strava (OAuth) ----------
+const ST_SCOPE = 'read,activity:read_all';
+async function stKey(env) { return crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', enc.encode('fp-strava|' + env.STRAVA_CLIENT_SECRET)), 'AES-GCM', false, ['encrypt', 'decrypt']); }
+async function stEnc(env, txt) { const iv = crypto.getRandomValues(new Uint8Array(12)); const c = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await stKey(env), enc.encode(txt)); return hex(iv) + ':' + hex(c); }
+async function stDec(env, v) { const [i, c] = String(v).split(':'); const u8 = h => new Uint8Array(h.match(/../g).map(x => parseInt(x, 16))); return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(i) }, await stKey(env), u8(c))); }
+async function stSign(env, msg) { const k = await crypto.subtle.importKey('raw', enc.encode('fp-state|' + env.STRAVA_CLIENT_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']); return hex(await crypto.subtle.sign('HMAC', k, enc.encode(msg))); }
+async function stState(env, uid) { const exp = Date.now() + 10 * 60000, m = uid + '.' + exp; return m + '.' + await stSign(env, m); }
+async function stCheck(env, st) { const p = String(st || '').split('.'); if (p.length !== 3 || !/^[0-9a-f]+$/.test(p[0]) || !(Number(p[1]) > Date.now())) return null; return same(await stSign(env, p[0] + '.' + p[1]), p[2]) ? p[0] : null; }
+const stPage = (title, msg, ok) => new Response('<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FitPlan</title>' + (ok ? '<meta http-equiv="refresh" content="3;url=/">' : '') + '<style>body{background:#000;color:#fff;font:500 18px/1.45 -apple-system,system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;text-align:center}a{display:inline-block;margin-top:18px;background:linear-gradient(135deg,#ff8a2b,#ff3b5c);color:#fff;text-decoration:none;font-weight:800;padding:14px 26px;border-radius:999px}</style></head><body><div><div style="font-size:54px">' + (ok ? '✅' : '⚠️') + '</div><h2>' + title + '</h2><p>' + msg + '</p><a href="/">Retour à FitPlan</a></div></body></html>', { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+async function stToken(env, body) {
+  const r = await fetch('https://www.strava.com/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: String(env.STRAVA_CLIENT_ID), client_secret: String(env.STRAVA_CLIENT_SECRET), ...body }) });
+  let j = {}; try { j = await r.json(); } catch (e) { }
+  return { ok: r.ok, status: r.status, j };
+}
+async function stAccess(db, env, uid) {
+  const row = await db.prepare('SELECT aid,at,rt,exp FROM strava WHERE uid=?').bind(uid).first();
+  if (!row) return null;
+  let at = await stDec(env, row.at);
+  if (row.exp < Math.floor(Date.now() / 1000) + 120) {
+    const r = await stToken(env, { grant_type: 'refresh_token', refresh_token: await stDec(env, row.rt) });
+    if (!r.ok) { if (r.status === 400 || r.status === 401) { await db.prepare('DELETE FROM strava WHERE uid=?').bind(uid).run(); return { revoked: true }; } return { busy: true }; }
+    at = r.j.access_token;
+    await db.prepare('UPDATE strava SET at=?,rt=?,exp=?,t=? WHERE uid=?').bind(await stEnc(env, r.j.access_token), await stEnc(env, r.j.refresh_token), Number(r.j.expires_at) || 0, Date.now(), uid).run();
+  }
+  return { at, aid: row.aid };
+}
+const ST_TYPES = { Run: 'Course', TrailRun: 'Course', VirtualRun: 'Course', Ride: 'Vélo', VirtualRide: 'Vélo', GravelRide: 'Vélo', MountainBikeRide: 'Vélo', EBikeRide: 'Vélo', Swim: 'Natation', Walk: 'Marche', Hike: 'Randonnée', WeightTraining: 'Muscu', Workout: 'Muscu', Crossfit: 'Muscu', Yoga: 'Yoga', Rowing: 'Rame', Elliptical: 'Elliptique', StairStepper: 'Escaliers', Soccer: 'Football', Tennis: 'Tennis', Badminton: 'Badminton', Boxing: 'Boxe', Pilates: 'Pilates', Climbing: 'Escalade', RockClimbing: 'Escalade' };
+
 // ---------- Coach IA (Workers AI) ----------
 const COACH_MODEL = '@cf/openai/gpt-oss-120b', COACH_FALLBACK = '@cf/google/gemma-4-26b-a4b-it', COACH_DAILY = 80;
 const GOALS = ['Prise de masse', 'Sèche', 'Maintien', 'Force'];
@@ -219,7 +247,7 @@ export async function onRequest({ request, env }) {
       await clear(db, k);
       return J({ uid: u.id, tok: await newSession(db, u.id) });
     }
-    if (path === 'config' && method === 'GET') return J({ google: env.GOOGLE_CLIENT_ID || '' });
+    if (path === 'config' && method === 'GET') return J({ google: env.GOOGLE_CLIENT_ID || '', strava: !!(env.STRAVA_CLIENT_ID && env.STRAVA_CLIENT_SECRET) });
     if (path === 'google' && method === 'POST') {
       if (!env.GOOGLE_CLIENT_ID) return ERR('GOOGLE_OFF', 503);
       const p = await verifyGoogle(String(body.credential || ''), env.GOOGLE_CLIENT_ID);
@@ -232,6 +260,21 @@ export async function onRequest({ request, env }) {
         catch (e) { u = await db.prepare('SELECT id FROM users WHERE email=?').bind(email).first(); }
       }
       return J({ uid: u.id, tok: await newSession(db, u.id), isNew, email, given: String(p.given_name || '').slice(0, 30), family: String(p.family_name || '').slice(0, 30) });
+    }
+
+    if (path === 'strava/callback' && method === 'GET') {
+      if (!(env.STRAVA_CLIENT_ID && env.STRAVA_CLIENT_SECRET)) return stPage('Strava pas encore activé', 'Cette connexion n’est pas encore configurée sur le site.', false);
+      const q = url.searchParams, suid = await stCheck(env, q.get('state'));
+      if (!suid) return stPage('Lien expiré', 'Recommence la connexion depuis FitPlan (Séance, puis Strava).', false);
+      if (q.get('error')) return stPage('Connexion annulée', 'Tu as refusé l’accès à Strava. Tu peux réessayer quand tu veux.', false);
+      if (!/activity:read/.test(q.get('scope') || '')) return stPage('Autorisation incomplète', 'Il faut laisser cochée la case « Voir tes activités » pour que FitPlan puisse les lire. Réessaie.', false);
+      const code = String(q.get('code') || '');
+      if (!code) return stPage('Connexion impossible', 'Strava n’a pas renvoyé de code. Réessaie.', false);
+      const r = await stToken(env, { code, grant_type: 'authorization_code' });
+      if (!r.ok || !r.j.access_token) return stPage('Connexion refusée par Strava', r.status === 403 || /limit/i.test(JSON.stringify(r.j)) ? 'Le nombre maximum de comptes Strava autorisés pour FitPlan est atteint.' : 'Strava a refusé la connexion. Réessaie plus tard.', false);
+      await db.prepare('INSERT INTO strava (uid,aid,at,rt,exp,t) VALUES (?,?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET aid=excluded.aid,at=excluded.at,rt=excluded.rt,exp=excluded.exp,t=excluded.t')
+        .bind(suid, String((r.j.athlete && r.j.athlete.id) || ''), await stEnc(env, r.j.access_token), await stEnc(env, r.j.refresh_token), Number(r.j.expires_at) || 0, Date.now()).run();
+      return stPage('Strava est connecté', 'Retourne dans FitPlan : tes activités arrivent toutes seules.', true);
     }
 
     // ---------- connecté ----------
@@ -278,6 +321,47 @@ export async function onRequest({ request, env }) {
       const r = await db.prepare("SELECT uid,data FROM profiles WHERE (ql LIKE ? ESCAPE '\\' OR ql LIKE ? ESCAPE '\\') AND uid<>? LIMIT 10").bind(esc + '%', '% ' + esc + '%', uid).all();
       return J({ results: (r.results || []).map(x => { const d = JSON.parse(x.data); return { id: x.uid, name: ((d.n || '') + ' ' + (d.ln || '')).trim() }; }) });
     }
+    if (path === 'strava/status' && method === 'GET') {
+      const row = await db.prepare('SELECT aid,t FROM strava WHERE uid=?').bind(uid).first();
+      return J({ connected: !!row, last: row ? row.t : 0 });
+    }
+    if (path === 'strava/start' && method === 'POST') {
+      if (!(env.STRAVA_CLIENT_ID && env.STRAVA_CLIENT_SECRET)) return ERR('STRAVA_OFF', 503);
+      const u = new URL('https://www.strava.com/oauth/mobile/authorize');
+      u.search = new URLSearchParams({ client_id: String(env.STRAVA_CLIENT_ID), redirect_uri: url.origin + '/api/strava/callback', response_type: 'code', approval_prompt: 'auto', scope: ST_SCOPE, state: await stState(env, uid) }).toString();
+      return J({ url: u.toString() });
+    }
+    if (path === 'strava/sync' && method === 'POST') {
+      if (!(env.STRAVA_CLIENT_ID && env.STRAVA_CLIENT_SECRET)) return ERR('STRAVA_OFF', 503);
+      if (await tooMany(db, 'sv:' + uid)) return ERR('TOO_MANY', 429);
+      await fail(db, 'sv:' + uid);
+      const a = await stAccess(db, env, uid);
+      if (!a) return ERR('STRAVA_NOT_CONNECTED', 404);
+      if (a.revoked) return ERR('STRAVA_REVOKED', 401);
+      if (a.busy) return ERR('STRAVA_BUSY', 503);
+      const after = Math.max(Math.floor(Date.now() / 1000) - 400 * 86400, Math.floor(Number(body.after) || 0));
+      const out = [];
+      for (let page = 1; page <= 3; page++) {
+        const r = await fetch('https://www.strava.com/api/v3/athlete/activities?per_page=100&page=' + page + '&after=' + after, { headers: { authorization: 'Bearer ' + a.at } });
+        if (r.status === 401) { await db.prepare('DELETE FROM strava WHERE uid=?').bind(uid).run(); return ERR('STRAVA_REVOKED', 401); }
+        if (!r.ok) return ERR('STRAVA_BUSY', 503);
+        const list = await r.json();
+        if (!Array.isArray(list)) break;
+        for (const x of list) {
+          const sec = Number(x.moving_time || x.elapsed_time) || 0, d = Date.parse(x.start_date);
+          if (!d || sec <= 0) continue;
+          const ty = x.sport_type || x.type || '';
+          out.push({ id: String(x.id), t: ST_TYPES[ty] || String(ty).replace(/([a-z])([A-Z])/g, '$1 $2').slice(0, 24) || 'Autre', nm: String(x.name || '').slice(0, 60), d, m: Math.max(1, Math.round(sec / 60)), k: Math.round((Number(x.distance) || 0) / 100) / 10, kcal: x.kilojoules ? Math.round(x.kilojoules / 4.184) : undefined });
+        }
+        if (list.length < 100) break;
+      }
+      return J({ acts: out });
+    }
+    if (path === 'strava/disconnect' && method === 'POST') {
+      try { const a = await stAccess(db, env, uid); if (a && a.at) await fetch('https://www.strava.com/oauth/deauthorize', { method: 'POST', headers: { authorization: 'Bearer ' + a.at } }); } catch (e) { }
+      await db.prepare('DELETE FROM strava WHERE uid=?').bind(uid).run();
+      return J({ ok: 1 });
+    }
     if (path === 'coach' && method === 'POST') {
       if (!env.AI) return ERR('COACH_OFF', 503);
       const msgs = cleanCoachMsgs(body.messages);
@@ -301,7 +385,7 @@ export async function onRequest({ request, env }) {
     if (path === 'account' && method === 'DELETE') {
       await db.batch([
         db.prepare('DELETE FROM docs WHERE uid=?').bind(uid), db.prepare('DELETE FROM profiles WHERE uid=?').bind(uid),
-        db.prepare('DELETE FROM sessions WHERE uid=?').bind(uid), db.prepare("DELETE FROM attempts WHERE k LIKE ?").bind('c:' + uid + ':%'), db.prepare('DELETE FROM users WHERE id=?').bind(uid)
+        db.prepare('DELETE FROM sessions WHERE uid=?').bind(uid), db.prepare('DELETE FROM strava WHERE uid=?').bind(uid), db.prepare("DELETE FROM attempts WHERE k=?").bind('sv:' + uid), db.prepare("DELETE FROM attempts WHERE k LIKE ?").bind('c:' + uid + ':%'), db.prepare('DELETE FROM users WHERE id=?').bind(uid)
       ]);
       return J({ ok: 1 });
     }
