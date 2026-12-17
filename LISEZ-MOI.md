@@ -11,7 +11,7 @@ Comptes : email + mot de passe (PBKDF2) ou connexion Google. Variable `GOOGLE_CL
 
 ## Coach IA (Workers AI)
 
-Le coach IA est dans l'onglet **Coach** (segment « Coach IA »). Il tourne sur **Cloudflare Workers AI** (modèle `@cf/google/gemma-4-26b-a4b-it`), gratuit dans la limite du quota quotidien du compte Cloudflare.
+Le coach IA est dans l'onglet **Coach** (segment « Coach IA »). Il tourne sur **Cloudflare Workers AI** (modèle `@cf/openai/gpt-oss-120b` (repli : `@cf/google/gemma-4-26b-a4b-it`)), gratuit dans la limite du quota quotidien du compte Cloudflare.
 
 - Binding requis sur le projet Pages : **AI** (variable `AI`, Paramètres > Fonctions > Liaisons Workers AI).
 - Endpoint : `POST /api/coach` (connexion obligatoire, 120 appels par utilisateur et par jour).
