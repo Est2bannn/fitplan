@@ -244,7 +244,49 @@ export async function onRequest({ request, env }) {
       await clear(db, k);
       return J({ uid: u.id, tok: await newSession(db, u.id) });
     }
-    if (path === 'config' && method === 'GET') return J({ google: env.GOOGLE_CLIENT_ID || '' });
+    if (path === 'config' && method === 'GET') return J({ google: env.GOOGLE_CLIENT_ID || '', mail: !!(env.MAIL_URL && env.MAIL_KEY) });
+    // ---------- mot de passe oublié : code à 6 chiffres envoyé par e-mail ----------
+    if (path === 'forgot' && method === 'POST') {
+      if (!env.MAIL_URL || !env.MAIL_KEY) return ERR('MAIL_OFF', 503);
+      const email = normEmail(body.email);
+      if (!okEmail(email)) return ERR('INVALID_EMAIL');
+      const ip = request.headers.get('cf-connecting-ip') || 'x', kE = 'f:' + email, kI = 'fi:' + ip;
+      if (await tooMany(db, kE) || await tooMany(db, kI)) return ERR('TOO_MANY', 429);
+      await fail(db, kE); await fail(db, kI);          // chaque demande compte (max ~8 / 15 min)
+      const u = await db.prepare('SELECT id FROM users WHERE email=?').bind(email).first();
+      if (u) {
+        await db.prepare('CREATE TABLE IF NOT EXISTS resets (email TEXT PRIMARY KEY, h TEXT NOT NULL, exp INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0)').run();
+        const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
+        await db.prepare('INSERT INTO resets (email,h,exp,n) VALUES (?,?,?,0) ON CONFLICT(email) DO UPDATE SET h=excluded.h, exp=excluded.exp, n=0').bind(email, await sha('rs:' + email + ':' + code), Date.now() + 15 * 60000).run();
+        try {
+          await fetch(env.MAIL_URL, { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: env.MAIL_KEY, to: email, subject: 'Ton code FitPlan : ' + code, text: 'Ton code pour changer ton mot de passe FitPlan : ' + code + '\n\nIl est valable 15 minutes.\nSi ce n\u2019est pas toi qui l\u2019as demand\u00e9, ignore simplement ce message : ton compte reste en s\u00e9curit\u00e9.' }) });
+        } catch (e) { /* on ne révèle rien */ }
+      }
+      return J({ ok: 1 });                               // même réponse que le compte existe ou non
+    }
+    if (path === 'reset' && method === 'POST') {
+      const email = normEmail(body.email), code = String(body.code || '').replace(/\D/g, ''), pw = String(body.password || '');
+      if (!okEmail(email) || code.length !== 6) return ERR('BAD_CODE', 400);
+      if (pw.length < 6 || pw.length > 200) return ERR('WEAK_PASSWORD');
+      const k = 'r:' + email;
+      if (await tooMany(db, k)) return ERR('TOO_MANY', 429);
+      await db.prepare('CREATE TABLE IF NOT EXISTS resets (email TEXT PRIMARY KEY, h TEXT NOT NULL, exp INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0)').run();
+      const r = await db.prepare('SELECT h,exp,n FROM resets WHERE email=?').bind(email).first();
+      const u = await db.prepare('SELECT id FROM users WHERE email=?').bind(email).first();
+      if (!r || !u || r.exp < Date.now() || r.n >= 5) { await fail(db, k); return ERR('BAD_CODE', 400); }
+      if (!same(await sha('rs:' + email + ':' + code), r.h)) {
+        await db.prepare('UPDATE resets SET n=n+1 WHERE email=?').bind(email).run(); await fail(db, k);
+        return ERR('BAD_CODE', 400);
+      }
+      const salt = rnd(16), hash = await pbkdf2(pw, salt);
+      await db.batch([
+        db.prepare('UPDATE users SET salt=?, hash=? WHERE id=?').bind(salt, hash, u.id),
+        db.prepare('DELETE FROM resets WHERE email=?').bind(email),
+        db.prepare('DELETE FROM sessions WHERE uid=?').bind(u.id),   // déconnecte les anciens appareils
+      ]);
+      await clear(db, k); await clear(db, 'l:' + email);
+      return J({ uid: u.id, tok: await newSession(db, u.id) });
+    }
     if (path === 'google' && method === 'POST') {
       if (!env.GOOGLE_CLIENT_ID) return ERR('GOOGLE_OFF', 503);
       const p = await verifyGoogle(String(body.credential || ''), env.GOOGLE_CLIENT_ID);
