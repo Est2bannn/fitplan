@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Données privées d'un compte : lisibles et modifiables uniquement par son propriétaire.
+    match /u/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // Profil visible par les amis : lisible par les personnes connectées, modifiable par son propriétaire.
+    match /profiles/{uid} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['n','ln','g','lv','st','n7','v7','tot','p','t','hidden','ql'])
+        && request.resource.data.t is int;
+      allow delete: if request.auth != null && request.auth.uid == uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
