@@ -255,9 +255,9 @@ export async function onRequest({ request, env }) {
       await fail(db, kE); await fail(db, kI);          // chaque demande compte (max ~8 / 15 min)
       const u = await db.prepare('SELECT id FROM users WHERE email=?').bind(email).first();
       if (u) {
-        await db.prepare('CREATE TABLE IF NOT EXISTS resets (email TEXT PRIMARY KEY, h TEXT NOT NULL, exp INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0)').run();
+        await db.prepare('CREATE TABLE IF NOT EXISTS pwreset (email TEXT PRIMARY KEY, h TEXT NOT NULL, exp INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0)').run();
         const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
-        await db.prepare('INSERT INTO resets (email,h,exp,n) VALUES (?,?,?,0) ON CONFLICT(email) DO UPDATE SET h=excluded.h, exp=excluded.exp, n=0').bind(email, await sha('rs:' + email + ':' + code), Date.now() + 15 * 60000).run();
+        await db.prepare('INSERT INTO pwreset (email,h,exp,n) VALUES (?,?,?,0) ON CONFLICT(email) DO UPDATE SET h=excluded.h, exp=excluded.exp, n=0').bind(email, await sha('rs:' + email + ':' + code), Date.now() + 15 * 60000).run();
         try {
           await fetch(env.MAIL_URL, { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ key: env.MAIL_KEY, to: email, subject: 'Ton code FitPlan : ' + code, text: 'Ton code pour changer ton mot de passe FitPlan : ' + code + '\n\nIl est valable 15 minutes.\nSi ce n\u2019est pas toi qui l\u2019as demand\u00e9, ignore simplement ce message : ton compte reste en s\u00e9curit\u00e9.' }) });
         } catch (e) { /* on ne révèle rien */ }
@@ -270,18 +270,18 @@ export async function onRequest({ request, env }) {
       if (pw.length < 6 || pw.length > 200) return ERR('WEAK_PASSWORD');
       const k = 'r:' + email;
       if (await tooMany(db, k)) return ERR('TOO_MANY', 429);
-      await db.prepare('CREATE TABLE IF NOT EXISTS resets (email TEXT PRIMARY KEY, h TEXT NOT NULL, exp INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0)').run();
-      const r = await db.prepare('SELECT h,exp,n FROM resets WHERE email=?').bind(email).first();
+      await db.prepare('CREATE TABLE IF NOT EXISTS pwreset (email TEXT PRIMARY KEY, h TEXT NOT NULL, exp INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0)').run();
+      const r = await db.prepare('SELECT h,exp,n FROM pwreset WHERE email=?').bind(email).first();
       const u = await db.prepare('SELECT id FROM users WHERE email=?').bind(email).first();
       if (!r || !u || r.exp < Date.now() || r.n >= 5) { await fail(db, k); return ERR('BAD_CODE', 400); }
       if (!same(await sha('rs:' + email + ':' + code), r.h)) {
-        await db.prepare('UPDATE resets SET n=n+1 WHERE email=?').bind(email).run(); await fail(db, k);
+        await db.prepare('UPDATE pwreset SET n=n+1 WHERE email=?').bind(email).run(); await fail(db, k);
         return ERR('BAD_CODE', 400);
       }
       const salt = rnd(16), hash = await pbkdf2(pw, salt);
       await db.batch([
         db.prepare('UPDATE users SET salt=?, hash=? WHERE id=?').bind(salt, hash, u.id),
-        db.prepare('DELETE FROM resets WHERE email=?').bind(email),
+        db.prepare('DELETE FROM pwreset WHERE email=?').bind(email),
         db.prepare('DELETE FROM sessions WHERE uid=?').bind(u.id),   // déconnecte les anciens appareils
       ]);
       await clear(db, k); await clear(db, 'l:' + email);
