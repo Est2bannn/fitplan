@@ -26,5 +26,88 @@
    "purpose": "maskable"
   }
  ],
- "id": "/fitplan-v3"
+ "id": "/fitplan-v3",
+ "description": "Suivi de musculation gratuit : séances, poids, repas en photo, coach IA.",
+ "categories": [
+  "health",
+  "fitness",
+  "sports"
+ ],
+ "display_override": [
+  "standalone",
+  "minimal-ui"
+ ],
+ "shortcuts": [
+  {
+   "name": "Ma séance",
+   "short_name": "Séance",
+   "url": "./?go=sess",
+   "icons": [
+    {
+     "src": "icon-v3-192.png",
+     "sizes": "192x192",
+     "type": "image/png"
+    }
+   ]
+  },
+  {
+   "name": "Photographier un repas",
+   "short_name": "Repas",
+   "url": "./?go=plat",
+   "icons": [
+    {
+     "src": "icon-v3-192.png",
+     "sizes": "192x192",
+     "type": "image/png"
+    }
+   ]
+  },
+  {
+   "name": "Ma pesée",
+   "short_name": "Poids",
+   "url": "./?go=poids",
+   "icons": [
+    {
+     "src": "icon-v3-192.png",
+     "sizes": "192x192",
+     "type": "image/png"
+    }
+   ]
+  },
+  {
+   "name": "Parler au coach",
+   "short_name": "Coach",
+   "url": "./?go=coach",
+   "icons": [
+    {
+     "src": "icon-v3-192.png",
+     "sizes": "192x192",
+     "type": "image/png"
+    }
+   ]
+  }
+ ],
+ "screenshots": [
+  {
+   "src": "screenshot-home.png",
+   "sizes": "1080x2400",
+   "type": "image/png",
+   "form_factor": "narrow",
+   "label": "Accueil"
+  },
+  {
+   "src": "screenshot-plats.png",
+   "sizes": "1080x2400",
+   "type": "image/png",
+   "form_factor": "narrow",
+   "label": "Repas et calories"
+  },
+  {
+   "src": "screenshot-poids.png",
+   "sizes": "1080x2400",
+   "type": "image/png",
+   "form_factor": "narrow",
+   "label": "Poids et IMC"
+  }
+ ]
 }
