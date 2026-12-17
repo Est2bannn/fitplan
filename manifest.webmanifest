@@ -1,7 +1,7 @@
 {
  "name": "FitPlan",
  "short_name": "FitPlan",
- "start_url": "./",
+ "start_url": "./?v=3",
  "scope": "./",
  "display": "standalone",
  "orientation": "portrait",
@@ -25,5 +25,6 @@
    "type": "image/png",
    "purpose": "maskable"
   }
- ]
+ ],
+ "id": "/fitplan-v3"
 }
