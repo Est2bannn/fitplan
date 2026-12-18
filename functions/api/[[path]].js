@@ -139,7 +139,7 @@ async function coachQuota(db, uid, pre = 'c', max = COACH_DAILY) {
   const r = await db.prepare('SELECT n FROM attempts WHERE k=?').bind(k).first();
   if (r && r.n >= max) return false;
   await db.prepare('INSERT INTO attempts (k,n,ts) VALUES (?,1,?) ON CONFLICT(k) DO UPDATE SET n=n+1, ts=excluded.ts').bind(k, now).run();
-  if (Math.random() < 0.05) await db.prepare("DELETE FROM attempts WHERE (k LIKE 'c:%' OR k LIKE 'p:%' OR k LIKE 'g:%' OR k LIKE 'h:%' OR k LIKE 's:%' OR k LIKE 'q:%' OR k LIKE 'lf:%' OR k LIKE 'gyl:%') AND ts<?").bind(now - 3 * 864e5).run();
+  if (Math.random() < 0.05) await db.prepare("DELETE FROM attempts WHERE (k LIKE 'c:%' OR k LIKE 'p:%' OR k LIKE 'g:%' OR k LIKE 'h:%' OR k LIKE 's:%' OR k LIKE 'q:%' OR k LIKE 'lf:%' OR k LIKE 'gyl:%' OR k LIKE 'pl:%' OR k LIKE 'prl:%') AND ts<?").bind(now - 3 * 864e5).run();
   return true;
 }
 function coachReply(r) {
@@ -173,6 +173,19 @@ async function auth(db, request) {
   const r = await db.prepare('SELECT uid,exp FROM sessions WHERE th=?').bind(await sha(m[1])).first();
   if (!r || r.exp < Date.now()) return null;
   return r.uid;
+}
+const PUSH_HOSTS = ['fcm.googleapis.com', 'push.apple.com', 'push.services.mozilla.com', 'notify.windows.com'];
+const pushOk = u => { try { const x = new URL(String(u)); return String(u).length < 700 && x.protocol === 'https:' && PUSH_HOSTS.some(h => x.hostname === h || x.hostname.endsWith('.' + h)); } catch (e) { return false; } };
+const b64uEnc = u8 => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const b64uDec = s => Uint8Array.from(atob(String(s).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+const sha24 = async s => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 24);
+async function vapidAuth(env, endpoint) {   // en-tête VAPID (JWT ES256) pour le service de push du navigateur
+  const jwk = JSON.parse(env.VAPID_JWK), key = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const enc = o => b64uEnc(new TextEncoder().encode(JSON.stringify(o)));
+  const head = enc({ typ: 'JWT', alg: 'ES256' }), pay = enc({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: 'https://fitplan-1vd.pages.dev' });
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(head + '.' + pay)));
+  const pub = b64uEnc(new Uint8Array([4, ...b64uDec(jwk.x), ...b64uDec(jwk.y)]));
+  return 'vapid t=' + head + '.' + pay + '.' + b64uEnc(sig) + ', k=' + pub;
 }
 const IPOF = request => request.headers.get('cf-connecting-ip') || 'x';
 async function hit(db, k, max, win) {            // compteur à fenêtre fixe ; false = limite atteinte
@@ -360,6 +373,42 @@ export async function onRequest({ request, env }) {
     // ---------- connecté ----------
     const uid = await auth(db, request);
     if (!uid) return ERR('UNAUTHENTICATED', 401);
+
+    // ---------- notifications push du chrono (abonnement + minuterie retardée côté serveur) ----------
+    if (path.startsWith('push/') && method === 'POST') {
+      if (!env.VAPID_JWK || !env.PUSH_URL || !env.PUSH_KEY) return ERR('PUSH_OFF', 503);
+      if (!(await hit(db, 'pr:' + uid, 400, 3600000))) return ERR('TOO_MANY', 429);
+      if (path === 'push/sub') {
+        const s = body && body.sub, ep = s && s.endpoint;
+        if (!pushOk(ep) || !s.keys || typeof s.keys.p256dh !== 'string' || typeof s.keys.auth !== 'string') return ERR('BAD', 400);
+        const id = await sha24(ep), n = ((await db.prepare('SELECT COUNT(*) c FROM push WHERE uid=? AND id<>?').bind(uid, id).first()) || {}).c || 0;
+        if (n >= 5) await db.prepare('DELETE FROM push WHERE id IN (SELECT id FROM push WHERE uid=? ORDER BY ts ASC LIMIT ?)').bind(uid, n - 4).run();
+        await db.prepare('INSERT OR REPLACE INTO push (id,uid,sub,ts) VALUES (?,?,?,?)').bind(id, uid, JSON.stringify({ endpoint: ep, keys: { p256dh: s.keys.p256dh.slice(0, 200), auth: s.keys.auth.slice(0, 100) } }), Date.now()).run();
+        return J({ ok: 1 });
+      }
+      if (path === 'push/unsub') { const ep = String((body && body.ep) || ''); await db.prepare('DELETE FROM push WHERE id=? AND uid=?').bind(await sha24(ep), uid).run(); return J({ ok: 1 }); }
+      if (path === 'push/rest') {
+        const ep = String((body && body.ep) || ''), sec = Math.round(Number(body && body.sec));
+        if (!pushOk(ep) || !(sec >= 3 && sec <= 900)) return ERR('BAD', 400);
+        const row = await db.prepare('SELECT id FROM push WHERE id=? AND uid=?').bind(await sha24(ep), uid).first();
+        if (!row) return ERR('NO_SUB', 404);
+        try {
+          const rs = await fetch(env.PUSH_URL, { method: 'POST', headers: { 'x-key': env.PUSH_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ url: ep, headers: { Authorization: await vapidAuth(env, ep) }, delay: sec }) });
+          if (!rs.ok) throw new Error('HTTP ' + rs.status);
+          const j = await rs.json();
+          return J({ id: String(j.id || '').slice(0, 80) });
+        } catch (e) {
+          try { await db.prepare('INSERT OR REPLACE INTO attempts (k,n,ts) VALUES (?,1,?)').bind('prl:' + Date.now() + ':' + String(e && e.message).slice(0, 80), Date.now()).run(); } catch (x) {}
+          return ERR('PUSH_FAIL', 502);
+        }
+      }
+      if (path === 'push/cancel') {
+        const id = String((body && body.id) || '');
+        if (!/^[0-9a-f]{64}$/.test(id)) return ERR('BAD', 400);
+        try { await fetch(env.PUSH_URL, { method: 'POST', headers: { 'x-key': env.PUSH_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ cancel: 1, id }) }); } catch (e) {}
+        return J({ ok: 1 });
+      }
+    }
 
     // ---------- salles de sport autour d'un point (OpenStreetMap via Overpass, relayé par le serveur) ----------
     if (path === 'gyms' && method === 'GET') {
@@ -556,7 +605,7 @@ export async function onRequest({ request, env }) {
       await db.batch([
         db.prepare('DELETE FROM pwreset WHERE email=?').bind(ue ? ue.email : ''), db.prepare('DELETE FROM attempts WHERE k LIKE ? OR k LIKE ? OR k=?').bind('h:' + uid + ':%', 'q:' + uid, 'l:' + (ue ? ue.email : '')),
         db.prepare('DELETE FROM docs WHERE uid=?').bind(uid), db.prepare('DELETE FROM profiles WHERE uid=?').bind(uid),
-        db.prepare('DELETE FROM sessions WHERE uid=?').bind(uid), db.prepare("DELETE FROM attempts WHERE k LIKE ? OR k LIKE ?").bind('c:' + uid + ':%', 'p:' + uid + ':%'), db.prepare('DELETE FROM users WHERE id=?').bind(uid)
+        db.prepare('DELETE FROM sessions WHERE uid=?').bind(uid), db.prepare('DELETE FROM push WHERE uid=?').bind(uid), db.prepare("DELETE FROM attempts WHERE k LIKE ? OR k LIKE ?").bind('c:' + uid + ':%', 'p:' + uid + ':%'), db.prepare('DELETE FROM users WHERE id=?').bind(uid)
       ]);
       return J({ ok: 1 });
     }

@@ -7,3 +7,4 @@ self.addEventListener("fetch",e=>{
  e.respondWith(fetch(e.request).then(r=>{if(r.ok){const c=r.clone();caches.open(C).then(x=>x.put(e.request,c))}return r}).catch(()=>caches.match(e.request).then(r=>r||caches.match("index.html"))))});
 
 self.addEventListener("notificationclick",e=>{e.notification.close();e.waitUntil(clients.matchAll({type:"window",includeUncontrolled:true}).then(l=>{for(const c of l){if("focus" in c)return c.focus()}return clients.openWindow("./")}))});
+self.addEventListener("push",e=>{e.waitUntil((async()=>{let t="Repos terminé 💪",b="Reviens sur FitPlan : série suivante à valider ✅";try{const c=await caches.open(C),r=await c.match("rest-info");if(r){const j=await r.json();t=j.t||t;b=j.b||b}}catch(x){}await self.registration.showNotification(t,{body:b,tag:"fp-rest",icon:"icon-v3-192.png",badge:"icon-v3-192.png",vibrate:[200,100,200],renotify:true})})())});
