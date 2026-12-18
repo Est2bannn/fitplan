@@ -139,7 +139,7 @@ async function coachQuota(db, uid, pre = 'c', max = COACH_DAILY) {
   const r = await db.prepare('SELECT n FROM attempts WHERE k=?').bind(k).first();
   if (r && r.n >= max) return false;
   await db.prepare('INSERT INTO attempts (k,n,ts) VALUES (?,1,?) ON CONFLICT(k) DO UPDATE SET n=n+1, ts=excluded.ts').bind(k, now).run();
-  if (Math.random() < 0.05) await db.prepare("DELETE FROM attempts WHERE (k LIKE 'c:%' OR k LIKE 'p:%' OR k LIKE 'g:%') AND ts<?").bind(now - 3 * 864e5).run();
+  if (Math.random() < 0.05) await db.prepare("DELETE FROM attempts WHERE (k LIKE 'c:%' OR k LIKE 'p:%' OR k LIKE 'g:%' OR k LIKE 'h:%' OR k LIKE 's:%' OR k LIKE 'q:%' OR k LIKE 'lf:%') AND ts<?").bind(now - 3 * 864e5).run();
   return true;
 }
 function coachReply(r) {
@@ -161,6 +161,10 @@ function coachReply(r) {
 async function newSession(db, uid) {
   const tok = rnd(32);
   await db.prepare('INSERT INTO sessions (th,uid,exp) VALUES (?,?,?)').bind(await sha(tok), uid, Date.now() + SESSION_DAYS * 864e5).run();
+  try {
+    await db.prepare('DELETE FROM sessions WHERE uid=? AND (exp<? OR th NOT IN (SELECT th FROM sessions WHERE uid=? ORDER BY exp DESC LIMIT 30))').bind(uid, Date.now(), uid).run();
+    if (Math.random() < 0.02) await db.prepare('DELETE FROM sessions WHERE exp<?').bind(Date.now()).run();
+  } catch (e) { }
   return tok;
 }
 async function auth(db, request) {
@@ -170,6 +174,15 @@ async function auth(db, request) {
   if (!r || r.exp < Date.now()) return null;
   return r.uid;
 }
+const IPOF = request => request.headers.get('cf-connecting-ip') || 'x';
+async function hit(db, k, max, win) {            // compteur à fenêtre fixe ; false = limite atteinte
+  const now = Date.now(), r = await db.prepare('SELECT n,ts FROM attempts WHERE k=?').bind(k).first();
+  if (r && now - r.ts < win) { if (r.n >= max) return false; await db.prepare('UPDATE attempts SET n=n+1 WHERE k=?').bind(k).run(); return true; }
+  await db.prepare('INSERT INTO attempts (k,n,ts) VALUES (?,1,?) ON CONFLICT(k) DO UPDATE SET n=1, ts=excluded.ts').bind(k, now).run(); return true;
+}
+async function blocked(db, k, max, win) { const r = await db.prepare('SELECT n,ts FROM attempts WHERE k=?').bind(k).first(); return !!r && r.n >= max && Date.now() - r.ts < win; }
+const COMMON = new Set(['12345678', '123456789', '1234567890', 'password', 'password1', 'azertyui', 'azerty123', 'azertyuiop', 'qwertyui', 'qwerty123', 'motdepasse', '00000000', '11111111', 'iloveyou', 'football', 'abcd1234', '87654321', 'fitplan123']);
+const weakPw = pw => pw.length < 8 || pw.length > 200 || COMMON.has(pw.toLowerCase()) || /^(.)\1+$/.test(pw);
 async function tooMany(db, k) {
   const r = await db.prepare('SELECT n,ts FROM attempts WHERE k=?').bind(k).first();
   return !!r && r.n >= 8 && Date.now() - r.ts < 15 * 60000;
@@ -264,21 +277,22 @@ export async function onRequest({ request, env }) {
     if (path === 'signup' && method === 'POST') {
       const email = normEmail(body.email), pw = String(body.password || '');
       if (!okEmail(email)) return ERR('INVALID_EMAIL');
-      if (pw.length < 6 || pw.length > 200) return ERR('WEAK_PASSWORD');
+      if (weakPw(pw)) return ERR('WEAK_PASSWORD');
+      if (!(await hit(db, 's:' + IPOF(request), 60, 3600000))) return ERR('TOO_MANY', 429);
       if (await db.prepare('SELECT 1 FROM users WHERE email=?').bind(email).first()) return ERR('EMAIL_EXISTS', 409);
       const uid = rnd(12), salt = rnd(16);
       const hash = await pbkdf2(pw, salt);
-      try { await db.prepare('INSERT INTO users (id,email,salt,hash,rsalt,rhash,created) VALUES (?,?,?,?,?,?,?)').bind(uid, email, salt, hash, '', '', Date.now()).run(); }
+      try { await db.prepare('INSERT INTO users (id,email,salt,hash,rsalt,rhash,created,ver) VALUES (?,?,?,?,?,?,?,0)').bind(uid, email, salt, hash, '', '', Date.now()).run(); }
       catch (e) { return ERR('EMAIL_EXISTS', 409); }
       return J({ uid, tok: await newSession(db, uid) });
     }
     if (path === 'login' && method === 'POST') {
-      const email = normEmail(body.email), pw = String(body.password || ''), k = 'l:' + email;
-      if (await tooMany(db, k)) return ERR('TOO_MANY', 429);
+      const email = normEmail(body.email), pw = String(body.password || ''), k = 'l:' + email, kip = 'lf:' + IPOF(request);
+      if (await tooMany(db, k) || await blocked(db, kip, 40, 900000)) return ERR('TOO_MANY', 429);
       const u = await db.prepare('SELECT id,salt,hash FROM users WHERE email=?').bind(email).first();
       const gOnly = !u || u.salt === 'g';
       const calc = await pbkdf2(pw.slice(0, 200), gOnly ? '00'.repeat(16) : u.salt);
-      if (gOnly || !same(calc, u.hash)) { await fail(db, k); return ERR('INVALID_LOGIN', 401); }
+      if (gOnly || !same(calc, u.hash)) { await fail(db, k); await hit(db, kip, 40, 900000); return ERR('INVALID_LOGIN', 401); }
       await clear(db, k);
       return J({ uid: u.id, tok: await newSession(db, u.id) });
     }
@@ -305,7 +319,7 @@ export async function onRequest({ request, env }) {
     if (path === 'reset' && method === 'POST') {
       const email = normEmail(body.email), code = String(body.code || '').replace(/\D/g, ''), pw = String(body.password || '');
       if (!okEmail(email) || code.length !== 6) return ERR('BAD_CODE', 400);
-      if (pw.length < 6 || pw.length > 200) return ERR('WEAK_PASSWORD');
+      if (weakPw(pw)) return ERR('WEAK_PASSWORD');
       const k = 'r:' + email;
       if (await tooMany(db, k)) return ERR('TOO_MANY', 429);
       await db.prepare('CREATE TABLE IF NOT EXISTS pwreset (email TEXT PRIMARY KEY, h TEXT NOT NULL, exp INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0)').run();
@@ -318,7 +332,7 @@ export async function onRequest({ request, env }) {
       }
       const salt = rnd(16), hash = await pbkdf2(pw, salt);
       await db.batch([
-        db.prepare('UPDATE users SET salt=?, hash=? WHERE id=?').bind(salt, hash, u.id),
+        db.prepare('UPDATE users SET salt=?, hash=?, ver=1 WHERE id=?').bind(salt, hash, u.id),
         db.prepare('DELETE FROM pwreset WHERE email=?').bind(email),
         db.prepare('DELETE FROM sessions WHERE uid=?').bind(u.id),   // déconnecte les anciens appareils
       ]);
@@ -330,11 +344,15 @@ export async function onRequest({ request, env }) {
       const p = await verifyGoogle(String(body.credential || ''), env.GOOGLE_CLIENT_ID);
       if (!p) return ERR('INVALID_GOOGLE', 401);
       const email = normEmail(p.email);
-      let u = await db.prepare('SELECT id FROM users WHERE email=?').bind(email).first(), isNew = false;
+      let u = await db.prepare('SELECT id,salt,ver FROM users WHERE email=?').bind(email).first(), isNew = false;
       if (!u) {
         const id = rnd(12);
-        try { await db.prepare('INSERT INTO users (id,email,salt,hash,rsalt,rhash,created) VALUES (?,?,?,?,?,?,?)').bind(id, email, 'g', 'g', '', '', Date.now()).run(); isNew = true; u = { id }; }
-        catch (e) { u = await db.prepare('SELECT id FROM users WHERE email=?').bind(email).first(); }
+        try { await db.prepare('INSERT INTO users (id,email,salt,hash,rsalt,rhash,created,ver) VALUES (?,?,?,?,?,?,?,1)').bind(id, email, 'g', 'g', '', '', Date.now()).run(); isNew = true; u = { id }; }
+        catch (e) { u = await db.prepare('SELECT id,salt,ver FROM users WHERE email=?').bind(email).first(); }
+      } else if (!u.ver) {
+        // compte créé avec un mot de passe sans que l'e-mail soit vérifié : Google prouve que l'e-mail est bien à cette personne.
+        // On supprime donc le mot de passe et les sessions existantes (protège contre quelqu'un qui aurait pré-créé ce compte).
+        await db.batch([db.prepare("UPDATE users SET salt='g', hash='g', ver=1 WHERE id=?").bind(u.id), db.prepare('DELETE FROM sessions WHERE uid=?').bind(u.id)]);
       }
       return J({ uid: u.id, tok: await newSession(db, u.id), isNew, email, given: String(p.given_name || '').slice(0, 30), family: String(p.family_name || '').slice(0, 30) });
     }
@@ -380,6 +398,7 @@ export async function onRequest({ request, env }) {
       if (method === 'PUT') {
         const j = body.j, t = Number(body.t);
         if (typeof j !== 'string' || j.length > MAX_DOC || !isFinite(t)) return ERR('BAD_DOC');
+        try { const o = JSON.parse(j); if (!o || typeof o !== 'object' || Array.isArray(o)) return ERR('BAD_DOC'); } catch (e) { return ERR('BAD_DOC'); }
         await db.prepare('INSERT INTO docs (uid,j,t) VALUES (?,?,?) ON CONFLICT(uid) DO UPDATE SET j=excluded.j, t=excluded.t').bind(uid, j, Math.round(t)).run();
         return J({ ok: 1 });
       }
@@ -389,7 +408,7 @@ export async function onRequest({ request, env }) {
       if (method === 'PUT') {
         const p = cleanProfile(body);
         if (!p || JSON.stringify(p).length > MAX_PROFILE) return ERR('BAD_PROFILE');
-        const ql = ((p.n || '') + ' ' + (p.ln || '')).trim().toLowerCase();
+        const ql = p.hidden ? '' : ((p.n || '') + ' ' + (p.ln || '')).trim().toLowerCase();
         await db.prepare('INSERT INTO profiles (uid,data,ql,t) VALUES (?,?,?,?) ON CONFLICT(uid) DO UPDATE SET data=excluded.data, ql=excluded.ql, t=excluded.t').bind(uid, JSON.stringify(p), ql, Date.now()).run();
         return J({ ok: 1 });
       }
@@ -403,8 +422,9 @@ export async function onRequest({ request, env }) {
     if (path === 'search' && method === 'GET') {
       const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 40);
       if (q.length < 2) return J({ results: [] });
+      if (!(await hit(db, 'q:' + uid, 80, 3600000))) return ERR('TOO_MANY', 429);
       const esc = q.replace(/[\\%_]/g, c => '\\' + c);
-      const r = await db.prepare("SELECT uid,data FROM profiles WHERE (ql LIKE ? ESCAPE '\\' OR ql LIKE ? ESCAPE '\\') AND uid<>? LIMIT 10").bind(esc + '%', '% ' + esc + '%', uid).all();
+      const r = await db.prepare("SELECT uid,data FROM profiles WHERE ql<>'' AND (ql LIKE ? ESCAPE '\\' OR ql LIKE ? ESCAPE '\\') AND uid<>? LIMIT 10").bind(esc + '%', '% ' + esc + '%', uid).all();
       return J({ results: (r.results || []).map(x => { const d = JSON.parse(x.data); return { id: x.uid, name: ((d.n || '') + ' ' + (d.ln || '')).trim() }; }) });
     }
     if (path === 'meal' && method === 'POST') {
@@ -473,7 +493,9 @@ export async function onRequest({ request, env }) {
       return J(out);
     }
     if (path === 'account' && method === 'DELETE') {
+      const ue = await db.prepare('SELECT email FROM users WHERE id=?').bind(uid).first();
       await db.batch([
+        db.prepare('DELETE FROM pwreset WHERE email=?').bind(ue ? ue.email : ''), db.prepare('DELETE FROM attempts WHERE k LIKE ? OR k LIKE ? OR k=?').bind('h:' + uid + ':%', 'q:' + uid, 'l:' + (ue ? ue.email : '')),
         db.prepare('DELETE FROM docs WHERE uid=?').bind(uid), db.prepare('DELETE FROM profiles WHERE uid=?').bind(uid),
         db.prepare('DELETE FROM sessions WHERE uid=?').bind(uid), db.prepare("DELETE FROM attempts WHERE k LIKE ? OR k LIKE ?").bind('c:' + uid + ':%', 'p:' + uid + ':%'), db.prepare('DELETE FROM users WHERE id=?').bind(uid)
       ]);
