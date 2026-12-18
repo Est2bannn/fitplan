@@ -366,11 +366,11 @@ export async function onRequest({ request, env }) {
       if (!(await hit(db, 'gy:' + uid, 60, 3600000))) return ERR('TOO_MANY', 429);
       const la = Number(url.searchParams.get('lat')), lo = Number(url.searchParams.get('lon'));
       if (!isFinite(la) || !isFinite(lo) || Math.abs(la) > 85 || Math.abs(lo) > 180) return ERR('BAD', 400);
-      const ck = new Request('https://gyms.cache/' + la.toFixed(2) + '/' + lo.toFixed(2));
+      const ck = new Request('https://gyms.cache/v3/' + la.toFixed(2) + '/' + lo.toFixed(2));
       try { const c = await caches.default.match(ck); if (c) return J(await c.json()); } catch (e) {}
       const UA = { 'User-Agent': 'FitPlan/1.0 (https://fitplan-1vd.pages.dev; gym finder)' }, dbg = [], seen = new Set(), items = [], t0 = Date.now();
-      const EPS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
-      const hostOf = u => u.split('/')[2].split('.').slice(-2, -1)[0];
+      const EPS = ['https://overpass-api.de/api/interpreter', 'https://z.overpass-api.de/api/interpreter', 'https://lz4.overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.openstreetmap.fr/api/interpreter'];
+      const hostOf = u => u.split('/')[2];
       const mk = (t, la2, lo2) => {
         if (!isFinite(la2) || !isFinite(lo2)) return;
         const out = t.leisure === 'fitness_station' || /calisthenics|street_workout/.test(t.sport || '');
@@ -383,26 +383,29 @@ export async function onRequest({ request, env }) {
       };
       const go = async (url2, opt, ms) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); try { return await fetch(url2, { ...opt, signal: c.signal }); } finally { clearTimeout(t); } };
       for (const r of [15000, 40000, 80000]) {
-        if (Date.now() - t0 > 20000) break;
+        if (Date.now() - t0 > 22000) break;
         const A = `(around:${r},${la},${lo})`;
         const q = `[out:json][timeout:25];(nwr["leisure"="fitness_centre"]${A};nwr["leisure"="fitness_station"]${A};nwr["amenity"="gym"]${A};nwr["leisure"~"sports_centre|sports_hall"]["sport"~"fitness|weightlifting|bodybuilding|crossfit|calisthenics|gym"]${A};nwr["sport"~"calisthenics|street_workout|crossfit"]["leisure"~"pitch|fitness_station|sports_centre"]${A};nwr["name"~"basic.?fit|fitness park|keep cool|orange bleue|neoness|on air|gigafit|magic form|cmg sports|amazonia|waou|fitness first|virgin active|anytime fitness|planet fitness|puregym|john reed|holmes place|musculation|crossfit|salle de sport|body ?building|fitness",i][!"shop"][!"highway"]${A};nwr["brand"~"basic.?fit|fitness park|keep cool|orange bleue|neoness|on air|gigafit|magic form|cmg|amazonia|waou|fitness first|virgin active|anytime fitness|planet fitness|puregym",i]${A};);out center tags 400;`;
-        let js = null;
-        for (const ep of EPS) {
-          if (Date.now() - t0 > 22000) break;
-          try {
-            const rs = await go(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...UA } }, r > 10000 ? 14000 : 9000);
-            if (rs.ok) { js = await rs.json(); break; } dbg.push(hostOf(ep) + ' ' + rs.status);
-          } catch (e) { dbg.push(hostOf(ep) + ' ' + (e && e.name === 'AbortError' ? 'timeout' : 'reseau')); }
-        }
+        const js = await new Promise(resolve => {
+          let pend = EPS.length, done = false; const cs = [];
+          for (const ep of EPS) {
+            const c = new AbortController(); cs.push(c);
+            const tm = setTimeout(() => c.abort(), r > 20000 ? 15000 : 11000);
+            fetch(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...UA }, signal: c.signal })
+              .then(async rs => { if (!rs.ok) throw new Error('HTTP ' + rs.status); const j2 = await rs.json(); if (!done) { done = true; cs.forEach(x => { if (x !== c) { try { x.abort(); } catch (e) {} } }); resolve(j2); } })
+              .catch(e => { if (!done) dbg.push(hostOf(ep) + ' ' + (e && e.name === 'AbortError' ? 'timeout' : String(e && e.message).slice(0, 25))); })
+              .finally(() => { clearTimeout(tm); if (--pend === 0 && !done) { done = true; resolve(null); } });
+          }
+        });
         if (!js) break;
         items.length = 0; seen.clear();
         for (const e of js.elements || []) mk(e.tags || {}, e.lat ?? (e.center && e.center.lat), e.lon ?? (e.center && e.center.lon));
         if (items.length >= 15) break;
       }
-      if (items.length < 3) {
+      if (items.length < 15 || dbg.length) {
         const d = .3, bx = [lo - d, la + d, lo + d, la - d].map(v => v.toFixed(4)).join(',');
-        for (const qq of ['salle de sport', 'fitness', 'gym']) {
-          if (Date.now() - t0 > 25000) break;
+        for (const qq of ['salle de sport', 'fitness', 'Basic-Fit', 'Fitness Park', 'Keep Cool', 'Orange Bleue', 'Neoness', 'On Air', 'gym']) {
+          if (Date.now() - t0 > 26000) break;
           try {
             const rs = await go('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=40&addressdetails=1&accept-language=fr&bounded=1&viewbox=' + bx + '&q=' + encodeURIComponent(qq), { headers: UA }, 8000);
             if (!rs.ok) { dbg.push('nominatim ' + rs.status); continue; }
@@ -413,7 +416,7 @@ export async function onRequest({ request, env }) {
       items.sort((x, y) => ((x.la - la) ** 2 + (x.lo - lo) ** 2) - ((y.la - la) ** 2 + (y.lo - lo) ** 2));
       const outp = { items: items.slice(0, 250), dbg: dbg.slice(0, 6) };
       if (!items.length || dbg.length) { try { await db.prepare('INSERT OR REPLACE INTO attempts (k,n,ts) VALUES (?,1,?)').bind('gyl:' + Date.now() + ':' + items.length + ':' + dbg.join('|').slice(0, 150), Date.now()).run(); } catch (e) {} }
-      if (items.length >= 3) { try { await caches.default.put(ck, new Response(JSON.stringify({ items: outp.items, dbg: [] }), { headers: { 'content-type': 'application/json', 'cache-control': 'max-age=21600' } })); } catch (e) {} }
+      if (items.length >= 3 && !dbg.length) { try { await caches.default.put(ck, new Response(JSON.stringify({ items: outp.items, dbg: [] }), { headers: { 'content-type': 'application/json', 'cache-control': 'max-age=21600' } })); } catch (e) {} }
       return J(outp);
     }
 
