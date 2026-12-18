@@ -377,15 +377,15 @@ export async function onRequest({ request, env }) {
         const n = String(t.name || t.brand || t.operator || (out ? 'Parcours de fitness en plein air' : 'Salle de sport')).slice(0, 60), k = n + '|' + la2.toFixed(3) + '|' + lo2.toFixed(3);
         if (seen.has(k)) return; seen.add(k);
         const w = String(t.website || t['contact:website'] || '');
-        items.push({ n, x: out ? 1 : 0, f: (t.fee === 'yes' || t.charge) ? 'p' : t.fee === 'no' ? 'g' : out ? 'g' : '', la: la2, lo: lo2,
+        items.push({ n, x: out ? 1 : 0, f: (t.fee === 'yes' || t.charge || /basic.?fit|fitness park|keep cool|orange bleue|neoness|on air|gigafit|magic form|cmg|amazonia|waou|fitness first|virgin active|anytime fitness|planet fitness|puregym|john reed|holmes place/i.test(n)) ? 'p' : t.fee === 'no' ? 'g' : out ? 'g' : '', la: la2, lo: lo2,
           a: [[t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' '), t['addr:city']].filter(Boolean).join(', ').slice(0, 80),
           h: String(t.opening_hours || '').slice(0, 70), w: /^https:\/\/[^\s"'<>]+$/.test(w) ? w.slice(0, 200) : '' });
       };
       const go = async (url2, opt, ms) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); try { return await fetch(url2, { ...opt, signal: c.signal }); } finally { clearTimeout(t); } };
-      for (const r of [5000, 15000, 40000, 80000]) {
+      for (const r of [15000, 40000, 80000]) {
         if (Date.now() - t0 > 20000) break;
         const A = `(around:${r},${la},${lo})`;
-        const q = `[out:json][timeout:25];(nwr["leisure"="fitness_centre"]${A};nwr["leisure"="fitness_station"]${A};nwr["amenity"="gym"]${A};nwr["leisure"~"sports_centre|sports_hall"]["sport"~"fitness|weightlifting|bodybuilding|crossfit|calisthenics|gym"]${A};nwr["sport"~"calisthenics|street_workout|crossfit"]["leisure"~"pitch|fitness_station|sports_centre"]${A};);out center tags 200;`;
+        const q = `[out:json][timeout:25];(nwr["leisure"="fitness_centre"]${A};nwr["leisure"="fitness_station"]${A};nwr["amenity"="gym"]${A};nwr["leisure"~"sports_centre|sports_hall"]["sport"~"fitness|weightlifting|bodybuilding|crossfit|calisthenics|gym"]${A};nwr["sport"~"calisthenics|street_workout|crossfit"]["leisure"~"pitch|fitness_station|sports_centre"]${A};nwr["name"~"basic.?fit|fitness park|keep cool|orange bleue|neoness|on air|gigafit|magic form|cmg sports|amazonia|waou|fitness first|virgin active|anytime fitness|planet fitness|puregym|john reed|holmes place|musculation|crossfit|salle de sport|body ?building|fitness",i][!"shop"][!"highway"]${A};nwr["brand"~"basic.?fit|fitness park|keep cool|orange bleue|neoness|on air|gigafit|magic form|cmg|amazonia|waou|fitness first|virgin active|anytime fitness|planet fitness|puregym",i]${A};);out center tags 400;`;
         let js = null;
         for (const ep of EPS) {
           if (Date.now() - t0 > 22000) break;
@@ -397,7 +397,7 @@ export async function onRequest({ request, env }) {
         if (!js) break;
         items.length = 0; seen.clear();
         for (const e of js.elements || []) mk(e.tags || {}, e.lat ?? (e.center && e.center.lat), e.lon ?? (e.center && e.center.lon));
-        if (items.length >= 8) break;
+        if (items.length >= 15) break;
       }
       if (items.length < 3) {
         const d = .3, bx = [lo - d, la + d, lo + d, la - d].map(v => v.toFixed(4)).join(',');
@@ -411,7 +411,7 @@ export async function onRequest({ request, env }) {
         }
       }
       items.sort((x, y) => ((x.la - la) ** 2 + (x.lo - lo) ** 2) - ((y.la - la) ** 2 + (y.lo - lo) ** 2));
-      const outp = { items: items.slice(0, 150), dbg: dbg.slice(0, 6) };
+      const outp = { items: items.slice(0, 250), dbg: dbg.slice(0, 6) };
       if (!items.length || dbg.length) { try { await db.prepare('INSERT OR REPLACE INTO attempts (k,n,ts) VALUES (?,1,?)').bind('gyl:' + Date.now() + ':' + items.length + ':' + dbg.join('|').slice(0, 150), Date.now()).run(); } catch (e) {} }
       if (items.length >= 3) { try { await caches.default.put(ck, new Response(JSON.stringify({ items: outp.items, dbg: [] }), { headers: { 'content-type': 'application/json', 'cache-control': 'max-age=21600' } })); } catch (e) {} }
       return J(outp);
