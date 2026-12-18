@@ -139,7 +139,7 @@ async function coachQuota(db, uid, pre = 'c', max = COACH_DAILY) {
   const r = await db.prepare('SELECT n FROM attempts WHERE k=?').bind(k).first();
   if (r && r.n >= max) return false;
   await db.prepare('INSERT INTO attempts (k,n,ts) VALUES (?,1,?) ON CONFLICT(k) DO UPDATE SET n=n+1, ts=excluded.ts').bind(k, now).run();
-  if (Math.random() < 0.05) await db.prepare("DELETE FROM attempts WHERE (k LIKE 'c:%' OR k LIKE 'p:%' OR k LIKE 'g:%' OR k LIKE 'h:%' OR k LIKE 's:%' OR k LIKE 'q:%' OR k LIKE 'lf:%') AND ts<?").bind(now - 3 * 864e5).run();
+  if (Math.random() < 0.05) await db.prepare("DELETE FROM attempts WHERE (k LIKE 'c:%' OR k LIKE 'p:%' OR k LIKE 'g:%' OR k LIKE 'h:%' OR k LIKE 's:%' OR k LIKE 'q:%' OR k LIKE 'lf:%' OR k LIKE 'gyl:%') AND ts<?").bind(now - 3 * 864e5).run();
   return true;
 }
 function coachReply(r) {
@@ -360,6 +360,62 @@ export async function onRequest({ request, env }) {
     // ---------- connecté ----------
     const uid = await auth(db, request);
     if (!uid) return ERR('UNAUTHENTICATED', 401);
+
+    // ---------- salles de sport autour d'un point (OpenStreetMap via Overpass, relayé par le serveur) ----------
+    if (path === 'gyms' && method === 'GET') {
+      if (!(await hit(db, 'gy:' + uid, 60, 3600000))) return ERR('TOO_MANY', 429);
+      const la = Number(url.searchParams.get('lat')), lo = Number(url.searchParams.get('lon'));
+      if (!isFinite(la) || !isFinite(lo) || Math.abs(la) > 85 || Math.abs(lo) > 180) return ERR('BAD', 400);
+      const ck = new Request('https://gyms.cache/' + la.toFixed(2) + '/' + lo.toFixed(2));
+      try { const c = await caches.default.match(ck); if (c) return J(await c.json()); } catch (e) {}
+      const UA = { 'User-Agent': 'FitPlan/1.0 (https://fitplan-1vd.pages.dev; gym finder)' }, dbg = [], seen = new Set(), items = [], t0 = Date.now();
+      const EPS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+      const hostOf = u => u.split('/')[2].split('.').slice(-2, -1)[0];
+      const mk = (t, la2, lo2) => {
+        if (!isFinite(la2) || !isFinite(lo2)) return;
+        const out = t.leisure === 'fitness_station' || /calisthenics|street_workout/.test(t.sport || '');
+        const n = String(t.name || t.brand || t.operator || (out ? 'Parcours de fitness en plein air' : 'Salle de sport')).slice(0, 60), k = n + '|' + la2.toFixed(3) + '|' + lo2.toFixed(3);
+        if (seen.has(k)) return; seen.add(k);
+        const w = String(t.website || t['contact:website'] || '');
+        items.push({ n, x: out ? 1 : 0, f: (t.fee === 'yes' || t.charge) ? 'p' : t.fee === 'no' ? 'g' : out ? 'g' : '', la: la2, lo: lo2,
+          a: [[t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' '), t['addr:city']].filter(Boolean).join(', ').slice(0, 80),
+          h: String(t.opening_hours || '').slice(0, 70), w: /^https:\/\/[^\s"'<>]+$/.test(w) ? w.slice(0, 200) : '' });
+      };
+      const go = async (url2, opt, ms) => { const c = new AbortController(), t = setTimeout(() => c.abort(), ms); try { return await fetch(url2, { ...opt, signal: c.signal }); } finally { clearTimeout(t); } };
+      for (const r of [5000, 15000, 40000, 80000]) {
+        if (Date.now() - t0 > 20000) break;
+        const A = `(around:${r},${la},${lo})`;
+        const q = `[out:json][timeout:25];(nwr["leisure"="fitness_centre"]${A};nwr["leisure"="fitness_station"]${A};nwr["amenity"="gym"]${A};nwr["leisure"~"sports_centre|sports_hall"]["sport"~"fitness|weightlifting|bodybuilding|crossfit|calisthenics|gym"]${A};nwr["sport"~"calisthenics|street_workout|crossfit"]["leisure"~"pitch|fitness_station|sports_centre"]${A};);out center tags 200;`;
+        let js = null;
+        for (const ep of EPS) {
+          if (Date.now() - t0 > 22000) break;
+          try {
+            const rs = await go(ep, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...UA } }, r > 10000 ? 14000 : 9000);
+            if (rs.ok) { js = await rs.json(); break; } dbg.push(hostOf(ep) + ' ' + rs.status);
+          } catch (e) { dbg.push(hostOf(ep) + ' ' + (e && e.name === 'AbortError' ? 'timeout' : 'reseau')); }
+        }
+        if (!js) break;
+        items.length = 0; seen.clear();
+        for (const e of js.elements || []) mk(e.tags || {}, e.lat ?? (e.center && e.center.lat), e.lon ?? (e.center && e.center.lon));
+        if (items.length >= 8) break;
+      }
+      if (items.length < 3) {
+        const d = .3, bx = [lo - d, la + d, lo + d, la - d].map(v => v.toFixed(4)).join(',');
+        for (const qq of ['salle de sport', 'fitness', 'gym']) {
+          if (Date.now() - t0 > 25000) break;
+          try {
+            const rs = await go('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=40&addressdetails=1&accept-language=fr&bounded=1&viewbox=' + bx + '&q=' + encodeURIComponent(qq), { headers: UA }, 8000);
+            if (!rs.ok) { dbg.push('nominatim ' + rs.status); continue; }
+            for (const e of await rs.json()) { const ad = e.address || {}; mk({ name: e.name || String(e.display_name || '').split(',')[0], 'addr:housenumber': ad.house_number, 'addr:street': ad.road, 'addr:city': ad.city || ad.town || ad.village }, +e.lat, +e.lon); }
+          } catch (e) { dbg.push('nominatim reseau'); }
+        }
+      }
+      items.sort((x, y) => ((x.la - la) ** 2 + (x.lo - lo) ** 2) - ((y.la - la) ** 2 + (y.lo - lo) ** 2));
+      const outp = { items: items.slice(0, 150), dbg: dbg.slice(0, 6) };
+      if (!items.length || dbg.length) { try { await db.prepare('INSERT OR REPLACE INTO attempts (k,n,ts) VALUES (?,1,?)').bind('gyl:' + Date.now() + ':' + items.length + ':' + dbg.join('|').slice(0, 150), Date.now()).run(); } catch (e) {} }
+      if (items.length >= 3) { try { await caches.default.put(ck, new Response(JSON.stringify({ items: outp.items, dbg: [] }), { headers: { 'content-type': 'application/json', 'cache-control': 'max-age=21600' } })); } catch (e) {} }
+      return J(outp);
+    }
 
     // ---------- administration (lecture seule, réservée au propriétaire) ----------
     if (path === 'admin' && method === 'GET') {
