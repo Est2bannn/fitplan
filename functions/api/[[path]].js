@@ -343,6 +343,30 @@ export async function onRequest({ request, env }) {
     const uid = await auth(db, request);
     if (!uid) return ERR('UNAUTHENTICATED', 401);
 
+    // ---------- administration (lecture seule, réservée au propriétaire) ----------
+    if (path === 'admin' && method === 'GET') {
+      const me = await db.prepare('SELECT email FROM users WHERE id=?').bind(uid).first();
+      const adm = String(env.ADMIN_EMAIL || '').toLowerCase().split(/[,\s]+/).filter(Boolean);
+      if (!me || !adm.includes(String(me.email).toLowerCase())) return ERR('FORBIDDEN', 403);
+      const now = Date.now(), day = new Date().toISOString().slice(0, 10);
+      const rows = (await db.prepare('SELECT u.id,u.email,u.salt,u.created,d.t dt,length(d.j) dl,d.j j,p.data pd FROM users u LEFT JOIN docs d ON d.uid=u.id LEFT JOIN profiles p ON p.uid=u.id ORDER BY COALESCE(d.t,u.created) DESC LIMIT 500').all()).results || [];
+      const q = (await db.prepare("SELECT k,n FROM attempts WHERE k LIKE ?").bind('%:' + day).all()).results || [];
+      const per = {}; let coach = 0, photos = 0, howto = 0;
+      for (const r of q) { const m = /^([cph]):([0-9a-f]+):/.exec(r.k); if (!m) continue; (per[m[2]] = per[m[2]] || {})[m[1]] = r.n; if (m[1] === 'c') coach += r.n; else if (m[1] === 'p') photos += r.n; else howto += r.n; }
+      const cnt = (o, k) => Array.isArray(o && o[k]) ? o[k].length : 0;
+      const users = rows.map(r => {
+        let o = null; try { o = r.j ? JSON.parse(r.j) : null; } catch (e) { }
+        let pr = null; try { pr = r.pd ? JSON.parse(r.pd) : null; } catch (e) { }
+        const pu = per[r.id] || {};
+        return { id: r.id.slice(0, 6), name: ((o && o.name) || (pr && pr.n) || '') + ((o && o.last) ? ' ' + o.last : ''), email: r.email, google: r.salt === 'g', created: r.created, last: r.dt || 0, kb: Math.round((r.dl || 0) / 1024),
+          prog: cnt(o, 'sessions'), logs: cnt(o, 'logs'), meals: cnt(o, 'meals'), weights: cnt(o, 'weights'), friends: cnt(o, 'friends') + cnt(o, 'fids'), goal: (o && o.goal) || '', vis: !!(pr && !pr.hidden),
+          coachToday: pu.c || 0, photosToday: pu.p || 0 };
+      });
+      const act = await db.prepare('SELECT COUNT(DISTINCT uid) n FROM sessions WHERE exp>?').bind(now).first();
+      return J({ now, total: users.length, newToday: users.filter(u => now - u.created < 864e5).length, new7: users.filter(u => now - u.created < 7 * 864e5).length,
+        activeToday: users.filter(u => now - u.last < 864e5).length, active7: users.filter(u => now - u.last < 7 * 864e5).length, loggedIn: act ? act.n : 0,
+        coach, photos, howto, neurons: await gUsed(db), soft: BUDGET_SOFT, hard: BUDGET_HARD, limit: 10000, users });
+    }
     if (path === 'logout' && method === 'POST') {
       const m = /^Bearer (\w+)$/.exec(request.headers.get('authorization') || '');
       await db.prepare('DELETE FROM sessions WHERE th=?').bind(await sha(m[1])).run();
