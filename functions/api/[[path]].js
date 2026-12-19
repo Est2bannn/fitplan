@@ -393,7 +393,7 @@ export async function onRequest({ request, env }) {
         const row = await db.prepare('SELECT id FROM push WHERE id=? AND uid=?').bind(await sha24(ep), uid).first();
         if (!row) return ERR('NO_SUB', 404);
         try {
-          const rs = await fetch(env.PUSH_URL, { method: 'POST', headers: { 'x-key': env.PUSH_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ url: ep, headers: { Authorization: await vapidAuth(env, ep) }, delay: sec, tick: body.tick ? 1 : 0 }) });
+          const rs = await fetch(env.PUSH_URL, { method: 'POST', headers: { 'x-key': env.PUSH_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ url: ep, headers: { Authorization: await vapidAuth(env, ep) }, delay: sec, tick: body.tick ? Math.min(60, Math.max(5, Math.round(Number(body.tick)) || 15)) : 0 }) });
           if (!rs.ok) throw new Error('HTTP ' + rs.status);
           const j = await rs.json();
           return J({ id: String(j.id || '').slice(0, 80) });
